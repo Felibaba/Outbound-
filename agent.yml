@@ -1,0 +1,29 @@
+name: Postira agent
+
+on:
+  schedule:
+    - cron: "0 15 * * 1-5"   # weekdays at 3pm UTC
+  workflow_dispatch:          # lets you press "Run workflow" yourself
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: playwright install --with-deps chromium
+      - run: python postira_agent.py
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SENDER_NAME: ${{ secrets.SENDER_NAME }}
+          REPLY_EMAIL: ${{ secrets.REPLY_EMAIL }}
+          ADDRESS: ${{ secrets.ADDRESS }}
+          WEBSITE: ${{ secrets.WEBSITE }}
+          CITY: ${{ secrets.CITY }}
+          STATE: ${{ secrets.STATE }}
+          DAILY_CAP: ${{ secrets.DAILY_CAP }}
+          SEND: ${{ secrets.SEND }}
