@@ -143,7 +143,7 @@ def pitch(b):
 
 I'm {CFG['sender_name']} from {CFG['company']}. I'm contacting you openly as {CFG['company']}, not as a customer.
 
-{CFG['company']} creates social media content for local businesses without weekly filming. I came across {b['name']} in {b['city']}, {b['state'][:2] if len(b['state'])==2 else b['state']} and noticed it {gap}. Steady content helps nearby customers find a {CATS[b['cat']][2]} like yours.
+{CFG['company']} creates social media content for local businesses without weekly filming. I came across {b['name']} in {b['city'].removeprefix('City of ')}, {b['state'][:2] if len(b['state'])==2 else b['state']} and noticed it {gap}. Steady content helps nearby customers find a {CATS[b['cat']][2]} like yours.
 
 For example, we could make {DEMO[b['cat']]}. We're happy to prepare a free sample from your own photos so you can judge it yourself.
 
