@@ -23,14 +23,14 @@ from bs4 import BeautifulSoup
 
 # ---------- EDIT THESE ----------
 CFG = dict(
-    city=os.environ.get("CITY","Austin"), state=os.environ.get("STATE","Texas"),   # US only
+    city=(os.environ.get("CITY") or "Austin"), state=(os.environ.get("STATE") or "Texas"),   # US only
     categories=["restaurant", "cafe", "hotel", "clothes", "realestate", "salon"],
-    sender_name=os.environ.get("SENDER_NAME","Your Name"),
+    sender_name=(os.environ.get("SENDER_NAME") or "Your Name"),
     company="Postira",
-    reply_email=os.environ.get("REPLY_EMAIL","you@postira.com"),   # a real inbox you read
-    website=os.environ.get("WEBSITE","https://postira.com"),
-    address=os.environ.get("ADDRESS","Your mailing address, City, ST 00000"),
-    daily_cap=int(os.environ.get("DAILY_CAP","20")),
+    reply_email=(os.environ.get("REPLY_EMAIL") or "you@postira.com"),   # a real inbox you read
+    website=(os.environ.get("WEBSITE") or "https://postira.com"),
+    address=(os.environ.get("ADDRESS") or "Your mailing address, City, ST 00000"),
+    daily_cap=int(os.environ.get("DAILY_CAP") or 20),
     min_score=35,                               # only pitch businesses scoring this or higher
     pause=(30, 90),                             # seconds between submissions
 )
@@ -67,6 +67,9 @@ def save(leads):
 def domain(u):
     return urlparse(u).netloc.lower().removeprefix("www.")
 
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"]
+
 def discover(city, state, cat):
     k, v, _ = CATS[cat]
     q = f'''[out:json][timeout:60];
@@ -74,8 +77,20 @@ area["name"="{state}"]["admin_level"="4"]->.s;
 area["name"="{city}"]["boundary"="administrative"](area.s)->.a;
 nwr["{k}"="{v}"]["website"](area.a);
 out tags 200;'''
-    r = requests.post("https://overpass-api.de/api/interpreter", data={"data": q}, headers=UA, timeout=90)
-    r.raise_for_status()
+    r = None
+    for attempt in range(2):
+        for url in OVERPASS:
+            try:
+                r = requests.post(url, data={"data": q}, headers=UA, timeout=90)
+                r.raise_for_status()
+                break
+            except Exception as e:
+                print("  overpass retry:", url.split("/")[2], str(e)[:60]); r = None; time.sleep(5)
+        if r is not None:
+            break
+        time.sleep(20)
+    if r is None:
+        raise RuntimeError("all Overpass servers failed")
     out = []
     for e in r.json().get("elements", []):
         t = e.get("tags", {})
@@ -182,6 +197,7 @@ def main():
     ap.add_argument("--city", default=CFG["city"]); ap.add_argument("--state", default=CFG["state"])
     a = ap.parse_args()
 
+    print(f"Searching {a.city}, {a.state} | send={a.send} cap={a.cap}", flush=True)
     leads = load()
     seen = {domain(l["site"]) for l in leads}
     blocked = set(OPTOUT.read_text().split()) if OPTOUT.exists() else set()
