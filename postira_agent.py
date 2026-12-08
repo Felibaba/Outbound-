@@ -96,6 +96,26 @@ out tags 200;'''
                         ig=bool(t.get("contact:instagram")), fb=bool(t.get("contact:facebook"))))
     return out
 
+CAT_QUERY = {"restaurant": "restaurants", "cafe": "cafes", "hotel": "hotels", "clothes": "clothing stores",
+             "realestate": "real estate agencies", "salon": "hair salons"}
+
+def discover_apify(city, state, cat):
+    """Google Maps data bought through Apify (needs APIFY_TOKEN)."""
+    actor = os.environ.get("APIFY_ACTOR", "compass~crawler-google-places")
+    body = {"searchStringsArray": [CAT_QUERY[cat]], "locationQuery": f"{city.removeprefix('City of ')}, {state}, USA",
+            "maxCrawledPlacesPerSearch": int(os.environ.get("APIFY_LIMIT") or "50"), "language": "en"}
+    r = requests.post(f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items",
+                      params={"token": os.environ["APIFY_TOKEN"]}, json=body, timeout=320)
+    r.raise_for_status()
+    rows = [p for p in r.json() if p.get("title") and p.get("website") and not p.get("permanentlyClosed")]
+    def site_of(p):
+        w = p["website"]; return w if w.startswith("http") else "http://" + w
+    count = {}
+    for p in rows:
+        count[domain(site_of(p))] = count.get(domain(site_of(p)), 0) + 1
+    return [dict(name=p["title"], cat=cat, city=city, state=state, site=site_of(p), status="found", ig=False, fb=False)
+            for p in rows if count[domain(site_of(p))] < 3]     # same site 3+ times = chain, skipped
+
 def get(url):
     try:
         r = requests.get(url, headers=UA, timeout=12)
@@ -116,6 +136,8 @@ def analyze(b):
         b["status"], b["score"] = "unreachable", 0
         return
     html = r.text.lower()
+    b["ig"] = b["ig"] or "instagram.com/" in html
+    b["fb"] = b["fb"] or "facebook.com/" in html
     years = [int(y) for y in re.findall(r"(?:©|&copy;|copyright)[^0-9]{0,25}((?:19|20)\d\d)", html)]
     score = 0
     score += 20 if not r.url.startswith("https") else 0
@@ -199,10 +221,17 @@ def main():
     sent_today = sum(1 for l in leads if l.get("sent_on") == str(date.today()))
 
     for cat in CFG["categories"]:
-        try:
-            found = discover(a.city, a.state, cat)
-        except Exception as e:
-            print("discover failed:", cat, e); continue
+        found = None
+        if os.environ.get("APIFY_TOKEN"):
+            try:
+                found = discover_apify(a.city, a.state, cat)
+            except Exception as e:
+                print("apify failed, using OpenStreetMap:", cat, str(e)[:80])
+        if found is None:
+            try:
+                found = discover(a.city, a.state, cat)
+            except Exception as e:
+                print("discover failed:", cat, e); continue
         for b in found:
             d = domain(b["site"])
             if d in seen or d in blocked:
