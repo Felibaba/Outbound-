@@ -99,6 +99,10 @@ out tags 200;'''
 CAT_QUERY = {"restaurant": "restaurants", "cafe": "cafes", "hotel": "hotels", "clothes": "clothing stores",
              "realestate": "real estate agencies", "salon": "hair salons"}
 
+CHAINS = ["tjmaxx", "bloomingdales", "eataly", "freepeople", "everlane", "uniqlo", "gu-global", "carhartt", "hilton", "marriott",
+          "hyatt", "ihg.com", "wyndham", "choicehotels", "bestwestern", "starbucks", "dunkin", "mcdonalds", "blankstreet", "sephora",
+          "zara.com", "hm.com", "nike.com", "adidas", "macys", "walmart", "cvs.com", "walgreens", "ralphlauren", "cos.com", "kith.com", "ragbone", "tatte"]
+
 def discover_apify(city, state, cat):
     """Google Maps data bought through Apify (needs APIFY_TOKEN)."""
     actor = os.environ.get("APIFY_ACTOR", "compass~crawler-google-places")
@@ -114,7 +118,7 @@ def discover_apify(city, state, cat):
     for p in rows:
         count[domain(site_of(p))] = count.get(domain(site_of(p)), 0) + 1
     return [dict(name=p["title"], cat=cat, city=city, state=state, site=site_of(p), status="found", ig=False, fb=False)
-            for p in rows if count[domain(site_of(p))] < 3]     # same site 3+ times = chain, skipped
+            for p in rows if count[domain(site_of(p))] < 3 and not any(c in domain(site_of(p)) for c in CHAINS)]     # same site 3+ times = chain, skipped
 
 def get(url):
     try:
@@ -209,7 +213,7 @@ def submit(page, b, msg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--send", action="store_true", default=os.environ.get("SEND") == "1", help="actually submit (default is dry run)")
+    ap.add_argument("--send", action="store_true", default=os.environ.get("SEND", "").strip().lower() in ("1", "yes", "true"), help="actually submit (default is dry run)")
     ap.add_argument("--cap", type=int, default=CFG["daily_cap"])
     ap.add_argument("--city", default=CFG["city"]); ap.add_argument("--state", default=CFG["state"])
     a = ap.parse_args()
@@ -253,7 +257,8 @@ def main():
         if b["status"] == "form_found":
             b["pitch"] = pitch(b)
             if not a.send:
-                b["status"] = "ready_dry_run"; save(leads); continue
+                b["status"] = "ready_dry_run"; save(leads)
+                print("--- PITCH for", b["name"], "|", b["form_url"], "\n" + b["pitch"] + "\n---"); continue
             if sent_today >= a.cap:
                 print("Daily cap reached."); break
             try:
