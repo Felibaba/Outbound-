@@ -23,14 +23,14 @@ from bs4 import BeautifulSoup
 
 # ---------- EDIT THESE ----------
 CFG = dict(
-    city=(os.environ.get("CITY") or "Austin"), state=(os.environ.get("STATE") or "Texas"),   # US only
+    city=os.environ.get("CITY","Austin"), state=os.environ.get("STATE","Texas"),   # US only
     categories=["restaurant", "cafe", "hotel", "clothes", "realestate", "salon"],
-    sender_name=(os.environ.get("SENDER_NAME") or "Your Name"),
+    sender_name=os.environ.get("SENDER_NAME","Your Name"),
     company="Postira",
-    reply_email=(os.environ.get("REPLY_EMAIL") or "you@postira.com"),   # a real inbox you read
-    website=(os.environ.get("WEBSITE") or "https://postira.com"),
-    address=(os.environ.get("ADDRESS") or "Your mailing address, City, ST 00000"),
-    daily_cap=int(os.environ.get("DAILY_CAP") or 20),
+    reply_email=os.environ.get("REPLY_EMAIL","you@postira.com"),   # a real inbox you read
+    website=os.environ.get("WEBSITE","https://postira.com"),
+    address=os.environ.get("ADDRESS","Your mailing address, City, ST 00000"),
+    daily_cap=int(os.environ.get("DAILY_CAP","20")),
     min_score=35,                               # only pitch businesses scoring this or higher
     pause=(30, 90),                             # seconds between submissions
 )
@@ -45,6 +45,8 @@ DEMO = {"restaurant": "a short reel of your signature dish with caption and hash
         "clothes": "a new-arrivals post series built from your product photos",
         "realestate": "a listing spotlight and just-sold announcement from your listing photos",
         "salon": "before-and-after style posts with a booking reminder"}
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"]
 UA = {"User-Agent": "PostiraOutreach/1.0 (+https://postira.com; contact: see reply email)"}
 LEADS, OPTOUT = Path("leads.json"), Path("optout.txt")   # optout.txt: one domain per line, never contacted
 
@@ -67,32 +69,25 @@ def save(leads):
 def domain(u):
     return urlparse(u).netloc.lower().removeprefix("www.")
 
-OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
-            "https://overpass.private.coffee/api/interpreter"]
-
 def discover(city, state, cat):
     k, v, _ = CATS[cat]
-    q = f'''[out:json][timeout:60];
+    q = f'''[out:json][timeout:90];
 area["name"="{state}"]["admin_level"="4"]->.s;
 area["name"="{city}"]["boundary"="administrative"](area.s)->.a;
 nwr["{k}"="{v}"]["website"](area.a);
 out tags 200;'''
-    r = None
-    for attempt in range(2):
-        for url in OVERPASS:
-            try:
-                r = requests.post(url, data={"data": q}, headers=UA, timeout=90)
-                r.raise_for_status()
-                break
-            except Exception as e:
-                print("  overpass retry:", url.split("/")[2], str(e)[:60]); r = None; time.sleep(5)
-        if r is not None:
-            break
-        time.sleep(20)
-    if r is None:
-        raise RuntimeError("all Overpass servers failed")
+    data = None
+    for attempt in range(6):
+        url = OVERPASS[attempt % len(OVERPASS)]
+        try:
+            r = requests.post(url, data={"data": q}, headers=UA, timeout=120)
+            r.raise_for_status(); data = r.json(); break
+        except Exception as e:
+            print("  overpass retry:", url.split("/")[2], str(e)[:60]); time.sleep(10 * (attempt + 1))
+    if data is None:
+        raise RuntimeError("all Overpass servers busy, try again later")
     out = []
-    for e in r.json().get("elements", []):
+    for e in data.get("elements", []):
         t = e.get("tags", {})
         if not t.get("name") or t.get("brand"):      # skip chains
             continue
@@ -158,7 +153,7 @@ def pitch(b):
 
 I'm {CFG['sender_name']} from {CFG['company']}. I'm contacting you openly as {CFG['company']}, not as a customer.
 
-{CFG['company']} creates social media content for local businesses without weekly filming. I came across {b['name']} in {b['city']}, {b['state'][:2] if len(b['state'])==2 else b['state']} and noticed it {gap}. Steady content helps nearby customers find a {CATS[b['cat']][2]} like yours.
+{CFG['company']} creates social media content for local businesses without weekly filming. I came across {b['name']} in {b['city'].removeprefix('City of ')}, {b['state'][:2] if len(b['state'])==2 else b['state']} and noticed it {gap}. Steady content helps nearby customers find a {CATS[b['cat']][2]} like yours.
 
 For example, we could make {DEMO[b['cat']]}. We're happy to prepare a free sample from your own photos so you can judge it yourself.
 
@@ -196,8 +191,8 @@ def main():
     ap.add_argument("--cap", type=int, default=CFG["daily_cap"])
     ap.add_argument("--city", default=CFG["city"]); ap.add_argument("--state", default=CFG["state"])
     a = ap.parse_args()
+    print("Searching", a.city, a.state, "| send =", a.send, "| cap =", a.cap)
 
-    print(f"Searching {a.city}, {a.state} | send={a.send} cap={a.cap}", flush=True)
     leads = load()
     seen = {domain(l["site"]) for l in leads}
     blocked = set(OPTOUT.read_text().split()) if OPTOUT.exists() else set()
@@ -228,7 +223,6 @@ def main():
             find_form(b); save(leads); print("form:", b["name"], b["status"])
         if b["status"] == "form_found":
             b["pitch"] = pitch(b)
-            print(f"\n===== PITCH for {b['name']} ({b['form_url']}) =====\n{b['pitch']}\n=====\n", flush=True)
             if not a.send:
                 b["status"] = "ready_dry_run"; save(leads); continue
             if sent_today >= a.cap:
