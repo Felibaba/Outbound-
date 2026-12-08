@@ -27,3 +27,5 @@ jobs:
           STATE: ${{ secrets.STATE }}
           DAILY_CAP: ${{ secrets.DAILY_CAP }}
           SEND: ${{ secrets.SEND }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          APIFY_LIMIT: ${{ secrets.APIFY_LIMIT }}
