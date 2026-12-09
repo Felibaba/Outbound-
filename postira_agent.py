@@ -189,40 +189,117 @@ If you're interested, reply to {CFG['reply_email']} or visit {CFG['website']}.
 {CFG['address']}
 Not interested? Reply "no thanks" and we won't contact you again."""
 
+EMAIL_RE = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
+BAD_EMAIL = ("sentry", "wixpress", "example.", "yourdomain", "domain.com", "noreply", "no-reply", "donotreply", "u003e")
+BAD_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".css", ".js")
+ROLES = ["info", "hello", "contact", "hi", "bookings", "booking", "reservations", "events", "office", "sales", "inquiries", "team", "admin"]
+
+def find_emails(b):
+    """Collect email addresses the business itself publishes on its homepage / contact page."""
+    site = b["site"]; r, soup = get(site)
+    pages = [r.url if r else site]
+    if soup:
+        for a in soup.find_all("a", href=True):
+            if "contact" in a["href"].lower() or "contact" in a.get_text().lower():
+                pages.append(urljoin(r.url, a["href"])); break
+    found = {}
+    for p in dict.fromkeys(pages):
+        if domain(p) != domain(site) or not allowed(p):
+            continue
+        rr, s2 = get(p)
+        if not rr:
+            continue
+        cands = EMAIL_RE.findall(rr.text)
+        if s2:
+            cands += [a["href"][7:].split("?")[0] for a in s2.find_all("a", href=True) if a["href"].lower().startswith("mailto:")]
+        for e in cands:
+            e = e.strip().lower()
+            if e.endswith(BAD_EXT) or any(x in e for x in BAD_EMAIL) or not EMAIL_RE.fullmatch(e):
+                continue
+            found.setdefault(e, p)
+    ds = domain(site)
+    def rank(e):
+        local, ed = e.split("@"); ed = ed.removeprefix("www.")
+        return (0 if ed == ds or ed.endswith("." + ds) else 1, 0 if local in ROLES else 1)
+    b["emails"] = [[e, found[e]] for e in sorted(found, key=rank)][:5]
+
+def blocked_set():
+    out = set(OPTOUT.read_text().lower().split()) if OPTOUT.exists() else set()
+    out |= {x.lower() for x in re.split(r"[,\s]+", os.environ.get("OPTOUT_LIST", "")) if x}
+    return out
+
+def email_subject(b):
+    return f"Social media content for {b['name']} (from {CFG['company']})"
+
+def sender_addr():
+    return os.environ.get("BREVO_SENDER_EMAIL") or CFG["reply_email"]
+
+def show_email(b, to, subj, body, note):
+    src = next((s2 for e, s2 in b.get("emails", []) if e == to), "?")
+    print("=" * 64)
+    print("EMAIL -", note)
+    print("Business :", b["name"], "|", b["site"], "| category:", b["cat"], "| score:", b.get("score"))
+    print("To       :", to, "(found on", src + ")")
+    print("From     :", f"{CFG['sender_name']} from {CFG['company']} <{sender_addr()}>")
+    print("Reply-To :", CFG["reply_email"])
+    print("Subject  :", subj)
+    print("-" * 64); print(body); print("=" * 64)
+
+def send_email(b, to, subj, body):
+    payload = {"sender": {"name": f"{CFG['sender_name']} from {CFG['company']}", "email": sender_addr()},
+               "to": [{"email": to, "name": b["name"]}],
+               "replyTo": {"email": CFG["reply_email"], "name": CFG["sender_name"]},
+               "subject": subj, "textContent": body,
+               "headers": {"List-Unsubscribe": f"<mailto:{CFG['reply_email']}?subject=unsubscribe>"},
+               "tags": ["postira-outbound"]}
+    r = requests.post("https://api.brevo.com/v3/smtp/email", json=payload, timeout=30,
+                      headers={"api-key": os.environ["BREVO_API_KEY"], "accept": "application/json", "content-type": "application/json"})
+    return r.status_code, r.text[:300]
+
 def submit(page, b, msg):
+    print("   opening", b["form_url"])
     page.goto(b["form_url"], timeout=30000)
     form = next((f for f in page.query_selector_all("form") if f.query_selector("textarea") and f.is_visible()), None)
     if not form:
-        return "no_form"
-    def fill(sels, val):
-        for s in sels:
-            el = form.query_selector(s)
+        print("   no visible form with a message box"); return "no_form"
+    def fill(label, sels, val):
+        for sel in sels:
+            el = form.query_selector(sel)
             if el and el.is_visible():
-                el.fill(val); return
-    fill(["input[autocomplete=name]", "input[name*=name i]", "input[placeholder*=name i]"], f"{CFG['sender_name']} ({CFG['company']})")
-    fill(["input[type=email]", "input[name*=email i]"], CFG["reply_email"])
-    fill(["input[name*=subject i]", "input[placeholder*=subject i]"], f"Social media content for {b['name']} (from {CFG['company']})")
-    fill(["input[name*=company i]", "input[name*=business i]"], CFG["company"])
-    form.query_selector("textarea").fill(msg)
+                el.fill(val); print(f"   filled {label}: {val}"); return
+        print(f"   no {label} box found")
+    fill("name", ["input[autocomplete=name]", "input[name*=name i]", "input[placeholder*=name i]"], f"{CFG['sender_name']} ({CFG['company']})")
+    fill("email", ["input[type=email]", "input[name*=email i]"], CFG["reply_email"])
+    fill("subject", ["input[name*=subject i]", "input[placeholder*=subject i]"], email_subject(b))
+    fill("company", ["input[name*=company i]", "input[name*=business i]"], CFG["company"])
+    form.query_selector("textarea").fill(msg); print("   filled message box with the pitch")
     btn = form.query_selector("button[type=submit], input[type=submit], button:not([type])")
     if not btn:
-        return "no_button"
+        print("   no submit button found"); return "no_button"
+    print("   clicking submit button:", (btn.inner_text() or btn.get_attribute("value") or "?").strip()[:40])
     btn.click(); page.wait_for_timeout(5000)
-    body = page.inner_text("body").lower()
-    return "submitted" if any(w in body for w in ["thank", "received", "success", "message has been sent", "be in touch"]) else "unconfirmed"
+    body = page.inner_text("body")
+    print("   page after submit:", page.url); print("   page text:", " ".join(body.split())[:400])
+    return "submitted" if any(w in body.lower() for w in ["thank", "received", "success", "message has been sent", "be in touch"]) else "unconfirmed"
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--send", action="store_true", default=os.environ.get("SEND", "").strip().lower() in ("1", "yes", "true"), help="actually submit (default is dry run)")
+    ap.add_argument("--send", action="store_true", default=os.environ.get("SEND", "").strip().lower() in ("1", "yes", "true"), help="actually send (default is dry run)")
     ap.add_argument("--cap", type=int, default=CFG["daily_cap"])
     ap.add_argument("--city", default=CFG["city"]); ap.add_argument("--state", default=CFG["state"])
     a = ap.parse_args()
-    print("Searching", a.city, a.state, "| send =", a.send, "| cap =", a.cap)
+    ecap = int(os.environ.get("EMAIL_CAP") or "20")
+    key = os.environ.get("BREVO_API_KEY")
+    print("Searching", a.city, a.state, "| send =", a.send, "| form cap =", a.cap, "| email cap =", ecap, "| brevo key set =", bool(key))
 
     leads = load()
     seen = {domain(l["site"]) for l in leads}
-    blocked = set(OPTOUT.read_text().split()) if OPTOUT.exists() else set()
-    sent_today = sum(1 for l in leads if l.get("sent_on") == str(date.today()))
+    blocked = blocked_set()
+    today = str(date.today())
+    sent_today = sum(1 for l in leads if l.get("sent_on") == today)
+    emailed_today = sum(1 for l in leads if l.get("email_sent_on") == today)
+    emailed = {l["email_to"] for l in leads if l.get("email_status") == "sent"}
+    report, shown_forms, shown_emails = [], 0, 0
 
     for cat in CFG["categories"]:
         found = None
@@ -236,12 +313,13 @@ def main():
                 found = discover(a.city, a.state, cat)
             except Exception as e:
                 print("discover failed:", cat, e); continue
+        new = 0
         for b in found:
             d = domain(b["site"])
             if d in seen or d in blocked:
                 continue
-            seen.add(d); leads.append(b)
-        print(f"{cat}: {len(found)} found"); time.sleep(5)
+            seen.add(d); leads.append(b); new += 1
+        print(f"[discover] {cat}: {len(found)} found, {new} new"); time.sleep(5)
     save(leads)
 
     pw = browser = page = None
@@ -251,29 +329,70 @@ def main():
 
     for b in leads:
         if b["status"] == "found":
-            analyze(b); save(leads); print("analyzed", b["name"], b.get("score"))
-        if b["status"] == "analyzed" and b["score"] >= CFG["min_score"]:
-            find_form(b); save(leads); print("form:", b["name"], b["status"])
-        if b["status"] in ("form_found", "ready_dry_run"):
+            analyze(b); save(leads)
+            print(f"[analyze] {b['name']} | {b['site']} | score {b.get('score')} | {b['status']}")
+        ok = b.get("score", 0) >= CFG["min_score"] and b["status"] != "unreachable"
+        if b["status"] == "analyzed" and ok:
+            find_form(b); save(leads)
+            print(f"[form-scan] {b['name']} | {b.get('form_url', '-')} | {b['status']}")
+        if ok and "emails" not in b:
+            find_emails(b); save(leads)
+            print(f"[email-scan] {b['name']} | found: {b['emails'] or 'none'}")
+
+        # ---- channel 1: email through Brevo ----
+        to = next((e for e, _ in b.get("emails", []) if e not in emailed and e not in blocked and e.split("@")[1] not in blocked), None)
+        if ok and to and b.get("email_status") not in ("sent", "failed") and not b.get("sent_on"):
+            subj, body = email_subject(b), pitch(b)
+            if not (a.send and key):
+                if shown_emails < ecap:
+                    show_email(b, to, subj, body, "NOT SENT (" + ("send is off" if key else "no BREVO_API_KEY") + ")"); shown_emails += 1
+                if key:
+                    b["email_status"], b["email_to"] = "dry_run", to; save(leads)
+            elif emailed_today >= ecap:
+                print("[email] daily email cap reached, skipping", b["name"])
+            else:
+                show_email(b, to, subj, body, "SENDING NOW")
+                try:
+                    code, resp = send_email(b, to, subj, body)
+                except Exception as e:
+                    code, resp = 0, str(e)[:200]
+                b.update(email_to=to, email_status="sent" if code in (200, 201) else "failed", email_response=resp, email_sent_on=today)
+                if code in (200, 201):
+                    emailed.add(to); emailed_today += 1
+                print(f"   Brevo response: HTTP {code} {resp}")
+                report.append(f"EMAIL  {b['name']} -> {to} : {b['email_status']}")
+                save(leads); time.sleep(random.uniform(5, 15))
+
+        # ---- channel 2: contact form (skipped if an email already went out) ----
+        if b["status"] in ("form_found", "ready_dry_run") and b.get("email_status") != "sent":
             b["pitch"] = pitch(b)
-            print("--- PITCH for", b["name"], "|", b["form_url"], "\n" + b["pitch"] + "\n---")
             if not a.send:
+                if shown_forms < a.cap:
+                    print("=" * 64); print("FORM - NOT SENT (send is off)")
+                    print("Business :", b["name"], "|", b["site"], "| score:", b.get("score")); print("Form page:", b["form_url"])
+                    print("-" * 64); print(b["pitch"]); print("=" * 64); shown_forms += 1
                 b["status"] = "ready_dry_run"; save(leads); continue
             if sent_today >= a.cap:
-                print("Daily cap reached."); break
+                print("[form] daily form cap reached, skipping", b["name"]); continue
+            print("=" * 64); print("FORM - SUBMITTING NOW:", b["name"], "|", b["form_url"])
+            print("-" * 64); print(b["pitch"]); print("-" * 64)
             try:
                 b["status"] = submit(page, b, b["pitch"])
             except Exception as e:
-                b["status"] = "error"; b["error"] = str(e)[:120]
+                b["status"] = "error"; b["error"] = str(e)[:120]; print("   error:", b["error"])
             if b["status"] in ("submitted", "unconfirmed"):
-                b["sent_on"] = str(date.today()); sent_today += 1
-            save(leads); print("submit:", b["name"], b["status"])
-            time.sleep(random.uniform(*CFG["pause"]))
+                b["sent_on"] = today; sent_today += 1
+            print("   result:", b["status"]); report.append(f"FORM   {b['name']} -> {b['form_url']} : {b['status']}")
+            save(leads); time.sleep(random.uniform(*CFG["pause"]))
     if browser:
         browser.close(); pw.stop()
 
     from collections import Counter
-    print(dict(Counter(l["status"] for l in leads)))
+    print("\n" + "=" * 64 + "\nRUN REPORT\n" + "=" * 64)
+    print("\n".join(report) or "Nothing was sent in this run.")
+    print("\nForm/lead statuses:", dict(Counter(l["status"] for l in leads)))
+    print("Email statuses    :", dict(Counter(l.get("email_status", "none") for l in leads)))
+    print("Businesses with a public email found:", sum(1 for l in leads if l.get("emails")))
 
 if __name__ == "__main__":
     main()
