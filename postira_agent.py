@@ -254,11 +254,11 @@ def main():
             analyze(b); save(leads); print("analyzed", b["name"], b.get("score"))
         if b["status"] == "analyzed" and b["score"] >= CFG["min_score"]:
             find_form(b); save(leads); print("form:", b["name"], b["status"])
-        if b["status"] == "form_found":
+        if b["status"] in ("form_found", "ready_dry_run"):
             b["pitch"] = pitch(b)
+            print("--- PITCH for", b["name"], "|", b["form_url"], "\n" + b["pitch"] + "\n---")
             if not a.send:
-                b["status"] = "ready_dry_run"; save(leads)
-                print("--- PITCH for", b["name"], "|", b["form_url"], "\n" + b["pitch"] + "\n---"); continue
+                b["status"] = "ready_dry_run"; save(leads); continue
             if sent_today >= a.cap:
                 print("Daily cap reached."); break
             try:
